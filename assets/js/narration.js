@@ -19,9 +19,9 @@ export function validateNarrationFile(file) {
   }
   const type = String(file.type || "").toLowerCase();
   const name = String(file.name || "").toLowerCase();
-  const supportedType = type.startsWith("audio/");
-  const supportedName = /\.(mp3|wav|m4a|aac|ogg|oga|opus|webm|flac)$/.test(name);
-  if (!supportedType && !supportedName) {
+  const audioType = type.startsWith("audio/");
+  const audioName = /\.(mp3|wav|m4a|aac|ogg|oga|opus|webm|flac)$/.test(name);
+  if (!audioType && !audioName) {
     throw new Error("Choose an audio file such as MP3, WAV, M4A, OGG, or WebM.");
   }
   return file;
@@ -29,6 +29,19 @@ export function validateNarrationFile(file) {
 
 export function narrationTooLong(duration) {
   return Number(duration) > LIMITS.narrationSeconds + LIMITS.narrationTolerance;
+}
+
+function microphoneError(error) {
+  if (error?.name === "NotAllowedError" || error?.name === "SecurityError") {
+    return new Error("Microphone access was blocked. Allow it in your browser or upload an audio file instead.");
+  }
+  if (error?.name === "NotFoundError" || error?.name === "DevicesNotFoundError") {
+    return new Error("No microphone was found. Upload an audio file instead.");
+  }
+  if (error?.name === "NotReadableError") {
+    return new Error("The microphone is busy or unavailable. Close the other app and try again.");
+  }
+  return error;
 }
 
 export class NarrationRecorder {
@@ -48,6 +61,7 @@ export class NarrationRecorder {
     this.cancelled = false;
     this.autoStopping = false;
     this.finished = false;
+    this.requestId = 0;
   }
 
   get active() {
@@ -64,6 +78,10 @@ export class NarrationRecorder {
     if (!canRecordNarration()) {
       throw new Error("Recording is not available in this browser. Upload an audio file instead.");
     }
+    const requestId = ++this.requestId;
+    this.state = "requesting";
+    this.cancelled = false;
+    this.finished = false;
     let stream;
     try {
       stream = await navigator.mediaDevices.getUserMedia({
@@ -74,49 +92,39 @@ export class NarrationRecorder {
         }
       });
     } catch (error) {
-      if (error?.name === "NotAllowedError" || error?.name === "SecurityError") {
-        throw new Error("Microphone access was blocked. Allow it in your browser or upload an audio file instead.");
-      }
-      if (error?.name === "NotFoundError" || error?.name === "DevicesNotFoundError") {
-        throw new Error("No microphone was found. Upload an audio file instead.");
-      }
-      if (error?.name === "NotReadableError") {
-        throw new Error("The microphone is busy or unavailable. Close the other app and try again.");
-      }
-      throw error;
+      if (this.requestId === requestId) this.state = "idle";
+      throw microphoneError(error);
+    }
+    if (this.state !== "requesting" || this.requestId !== requestId || this.cancelled) {
+      stopTracks(stream);
+      return;
     }
 
     this.stream = stream;
     this.chunks = [];
-    this.cancelled = false;
-    this.autoStopping = false;
-    this.finished = false;
-    this.stopPromise = null;
-    this.resolveStop = null;
-
+    this.startedAt = performance.now();
     const mimeType = pickAudioMime();
     let recorder;
     try {
-      recorder = mimeType ? new MediaRecorder(stream, { mimeType, audioBitsPerSecond: 128000 }) : new MediaRecorder(stream);
+      recorder = mimeType
+        ? new MediaRecorder(stream, { mimeType, audioBitsPerSecond: 128000 })
+        : new MediaRecorder(stream);
     } catch {
       try {
         recorder = new MediaRecorder(stream);
       } catch (error) {
-        this.releaseStream();
+        this.cleanup();
+        this.state = "idle";
         throw error;
       }
     }
 
     this.recorder = recorder;
-    this.startedAt = performance.now();
-    this.state = "recording";
-
     recorder.addEventListener("dataavailable", (event) => {
       if (event.data && event.data.size) this.chunks.push(event.data);
     });
     recorder.addEventListener("error", (event) => {
-      const error = event.error || new Error("Recording failed.");
-      this.fail(error);
+      this.fail(event.error || new Error("Recording failed."));
     });
     recorder.addEventListener("stop", () => this.finish());
 
@@ -128,20 +136,23 @@ export class NarrationRecorder {
       throw error;
     }
 
+    this.state = "recording";
     this.onTick?.(0, this.maxSeconds);
-    this.tickTimer = globalThis.setInterval(() => {
-      if (this.state !== "recording") return;
-      const elapsed = (performance.now() - this.startedAt) / 1000;
-      this.onTick?.(Math.min(elapsed, this.maxSeconds), this.maxSeconds);
-      if (elapsed >= this.maxSeconds && !this.autoStopping) {
-        this.autoStopping = true;
-        this.stop().catch((error) => this.fail(error));
-      }
-    }, 100);
+    this.tickTimer = globalThis.setInterval(() => this.tick(), 100);
+  }
+
+  tick() {
+    if (this.state !== "recording") return;
+    const seconds = (performance.now() - this.startedAt) / 1000;
+    this.onTick?.(Math.min(seconds, this.maxSeconds), this.maxSeconds);
+    if (seconds >= this.maxSeconds && !this.autoStopping) {
+      this.autoStopping = true;
+      this.stop().catch((error) => this.fail(error));
+    }
   }
 
   stop() {
-    if (this.state === "idle") return Promise.resolve(null);
+    if (this.state === "idle" || this.state === "requesting") return Promise.resolve(null);
     if (this.stopPromise) return this.stopPromise;
     this.state = "stopping";
     globalThis.clearInterval(this.tickTimer);
@@ -149,26 +160,30 @@ export class NarrationRecorder {
     this.stopPromise = new Promise((resolve) => {
       this.resolveStop = resolve;
     });
-
     const recorder = this.recorder;
     if (!recorder) {
       this.finish();
       return this.stopPromise;
     }
+    this.releaseStream();
     try {
       if (recorder.state !== "inactive") recorder.stop();
       else this.finish();
     } catch (error) {
       this.fail(error);
-      return this.stopPromise;
     }
-    this.releaseStream();
     return this.stopPromise;
   }
 
   cancel() {
-    if (this.state === "idle") return;
+    if (this.state === "idle" || this.finished) return;
     this.cancelled = true;
+    if (this.state === "requesting") {
+      this.requestId += 1;
+      this.state = "idle";
+      this.chunks = [];
+      return;
+    }
     this.state = "stopping";
     globalThis.clearInterval(this.tickTimer);
     this.tickTimer = 0;
@@ -191,15 +206,7 @@ export class NarrationRecorder {
   }
 
   releaseStream() {
-    if (this.stream) {
-      for (const track of this.stream.getTracks()) {
-        try {
-          track.stop();
-        } catch {
-          continue;
-        }
-      }
-    }
+    stopTracks(this.stream);
     this.stream = null;
   }
 
@@ -215,17 +222,18 @@ export class NarrationRecorder {
     if (this.finished) return;
     this.finished = true;
     const recorder = this.recorder;
-    const chunks = this.chunks;
+    const chunks = this.chunks.slice();
     const elapsed = this.startedAt ? Math.min((performance.now() - this.startedAt) / 1000, this.maxSeconds) : 0;
     const type = recorder?.mimeType || chunks[0]?.type || "audio/webm";
-    const cancelled = this.cancelled;
-    this.cleanup();
-    this.state = "idle";
-    this.chunks = [];
-    const result = cancelled ? null : { blob: new Blob(chunks, { type }), mimeType: type, durationHint: elapsed };
+    const result = this.cancelled
+      ? null
+      : { blob: new Blob(chunks, { type }), mimeType: type, durationHint: elapsed };
     const resolve = this.resolveStop;
     this.resolveStop = null;
     this.stopPromise = null;
+    this.cleanup();
+    this.state = "idle";
+    this.chunks = [];
     resolve?.(result);
     this.onFinished?.(result);
   }
@@ -241,5 +249,16 @@ export class NarrationRecorder {
     this.chunks = [];
     resolve?.(null);
     this.onError?.(error);
+  }
+}
+
+function stopTracks(stream) {
+  if (!stream) return;
+  for (const track of stream.getTracks()) {
+    try {
+      track.stop();
+    } catch {
+      continue;
+    }
   }
 }

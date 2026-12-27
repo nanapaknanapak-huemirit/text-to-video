@@ -1,7 +1,7 @@
 import { DB_NAME, DB_STORE, STORAGE_KEY } from "./constants.js";
 import { createDefaultProject, normalizeProject, serializeProject } from "./state.js";
 
-function storage() {
+function localStorageHandle() {
   try {
     return globalThis.localStorage || null;
   } catch {
@@ -10,19 +10,19 @@ function storage() {
 }
 
 export function loadProject() {
-  const store = storage();
+  const store = localStorageHandle();
   if (!store) return createDefaultProject();
   try {
-    const raw = store.getItem(STORAGE_KEY);
-    if (!raw) return createDefaultProject();
-    return normalizeProject(JSON.parse(raw));
+    const saved = store.getItem(STORAGE_KEY);
+    if (!saved) return createDefaultProject();
+    return normalizeProject(JSON.parse(saved));
   } catch {
     return createDefaultProject();
   }
 }
 
 export function saveProject(project) {
-  const store = storage();
+  const store = localStorageHandle();
   if (!store) return false;
   try {
     store.setItem(STORAGE_KEY, serializeProject(project));
@@ -33,7 +33,7 @@ export function saveProject(project) {
 }
 
 export function clearSavedProject() {
-  const store = storage();
+  const store = localStorageHandle();
   if (!store) return false;
   try {
     store.removeItem(STORAGE_KEY);
@@ -43,10 +43,10 @@ export function clearSavedProject() {
   }
 }
 
-function openDb() {
+function openDatabase() {
   return new Promise((resolve, reject) => {
     if (typeof indexedDB === "undefined") {
-      reject(new Error("IndexedDB is not available"));
+      reject(new Error("IndexedDB is unavailable."));
       return;
     }
     let request;
@@ -57,94 +57,123 @@ function openDb() {
       return;
     }
     request.onupgradeneeded = () => {
-      const db = request.result;
-      if (!db.objectStoreNames.contains(DB_STORE)) db.createObjectStore(DB_STORE);
+      const database = request.result;
+      if (!database.objectStoreNames.contains(DB_STORE)) database.createObjectStore(DB_STORE);
     };
     request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error || new Error("Could not open audio storage"));
-    request.onblocked = () => reject(new Error("Audio storage is blocked by another tab"));
+    request.onerror = () => reject(request.error || new Error("Could not open narration storage."));
+    request.onblocked = () => reject(new Error("Narration storage is blocked by another tab."));
   });
 }
 
-function runRequest(mode, operation) {
-  return openDb().then(
-    (db) =>
+function transact(mode, work) {
+  return openDatabase().then(
+    (database) =>
       new Promise((resolve, reject) => {
-        let request;
+        let request = null;
+        let finished = false;
+        const finish = (callback, value) => {
+          if (finished) return;
+          finished = true;
+          try {
+            database.close();
+          } catch {
+            return;
+          }
+          callback(value);
+        };
+        let transaction;
         try {
-          const tx = db.transaction(DB_STORE, mode);
-          tx.oncomplete = () => {
-            db.close();
-            resolve(request?.result);
-          };
-          tx.onerror = () => {
-            db.close();
-            reject(tx.error || new Error("Audio storage request failed"));
-          };
-          tx.onabort = () => {
-            db.close();
-            reject(tx.error || new Error("Audio storage request aborted"));
-          };
-          request = operation(tx.objectStore(DB_STORE));
+          transaction = database.transaction(DB_STORE, mode);
         } catch (error) {
-          db.close();
-          reject(error);
+          finish(reject, error);
+          return;
+        }
+        transaction.oncomplete = () => finish(resolve, request ? request.result : undefined);
+        transaction.onerror = () => finish(reject, transaction.error || new Error("Narration storage request failed."));
+        transaction.onabort = () => finish(reject, transaction.error || new Error("Narration storage request was aborted."));
+        try {
+          request = work(transaction.objectStore(DB_STORE));
+        } catch (error) {
+          try {
+            transaction.abort();
+          } catch {
+            finish(reject, error);
+          }
         }
       })
   );
 }
 
+function mutate(mode, work) {
+  return transact(mode, work).then(() => true);
+}
+
 export function saveNarrationBlob(sceneId, blob) {
-  return runRequest("readwrite", (store) => store.put(blob, sceneId)).then(() => true);
+  return mutate("readwrite", (store) => store.put(blob, sceneId));
 }
 
 export function loadNarrationBlob(sceneId) {
-  return runRequest("readonly", (store) => store.get(sceneId)).then((value) => value || null);
+  return transact("readonly", (store) => store.get(sceneId)).then((value) => value || null);
 }
 
 export function deleteNarrationBlob(sceneId) {
-  return runRequest("readwrite", (store) => store.delete(sceneId)).then(() => true);
+  return mutate("readwrite", (store) => store.delete(sceneId));
 }
 
 export function clearNarrationBlobs() {
-  return runRequest("readwrite", (store) => store.clear()).then(() => true);
+  return mutate("readwrite", (store) => store.clear());
 }
 
 export function listNarrationIds() {
-  return runRequest("readonly", (store) => store.getAllKeys()).then((keys) => keys.map(String));
+  return transact("readonly", (store) => store.getAllKeys()).then((keys) =>
+    Array.from(keys || [], (key) => String(key))
+  );
 }
 
 export function pruneNarrationBlobs(keepIds) {
-  const keep = keepIds instanceof Set ? keepIds : new Set(keepIds || []);
-  return openDb().then(
-    (db) =>
+  const keep = keepIds instanceof Set ? keepIds : new Set(Array.from(keepIds || [], (id) => String(id)));
+  return openDatabase().then(
+    (database) =>
       new Promise((resolve, reject) => {
+        let finished = false;
+        let cursorRequest = null;
+        const finish = (callback, value) => {
+          if (finished) return;
+          finished = true;
+          try {
+            database.close();
+          } catch {
+            return;
+          }
+          callback(value);
+        };
+        let transaction;
         try {
-          const tx = db.transaction(DB_STORE, "readwrite");
-          const store = tx.objectStore(DB_STORE);
-          const request = store.openCursor();
-          request.onsuccess = () => {
-            const cursor = request.result;
-            if (!cursor) return;
-            if (!keep.has(String(cursor.key))) cursor.delete();
-            cursor.continue();
-          };
-          tx.oncomplete = () => {
-            db.close();
-            resolve(true);
-          };
-          tx.onerror = () => {
-            db.close();
-            reject(tx.error || new Error("Could not prune narration storage"));
-          };
-          tx.onabort = () => {
-            db.close();
-            reject(tx.error || new Error("Narration storage cleanup aborted"));
-          };
+          transaction = database.transaction(DB_STORE, "readwrite");
         } catch (error) {
-          db.close();
-          reject(error);
+          finish(reject, error);
+          return;
         }
+        transaction.oncomplete = () => finish(resolve, true);
+        transaction.onerror = () => finish(reject, transaction.error || new Error("Narration storage cleanup failed."));
+        transaction.onabort = () => finish(reject, transaction.error || new Error("Narration storage cleanup aborted."));
+        try {
+          cursorRequest = transaction.objectStore(DB_STORE).openCursor();
+        } catch (error) {
+          try {
+            transaction.abort();
+          } catch {
+            finish(reject, error);
+          }
+          return;
+        }
+        cursorRequest.onsuccess = () => {
+          const cursor = cursorRequest.result;
+          if (!cursor) return;
+          if (!keep.has(String(cursor.key))) cursor.delete();
+          cursor.continue();
+        };
       })
   );
 }

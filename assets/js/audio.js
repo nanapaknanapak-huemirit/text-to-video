@@ -3,8 +3,11 @@ import { clamp } from "./rng.js";
 
 const LEAD_IN = 0.08;
 const MUSIC_SCALE = 0.9;
+const NOISE_DURATION = 0.35;
+const VOICE_CLIP_GAIN = 0.92;
+const AUDITION_GAIN = 0.94;
 
-function disconnectNodes(nodes) {
+function silentDisconnect(...nodes) {
   for (const node of nodes) {
     try {
       node.disconnect();
@@ -14,26 +17,38 @@ function disconnectNodes(nodes) {
   }
 }
 
-function registerGroup(run, sources, nodes) {
+function silentStop(source) {
+  try {
+    source.stop();
+  } catch {
+    return;
+  }
+}
+
+function trackSources(run, sources, nodes) {
   const group = {
     sources,
     nodes,
-    active: sources.length,
-    cleaned: false,
-    cleanup() {
-      if (group.cleaned) return;
-      group.cleaned = true;
+    remaining: sources.length,
+    disposed: false,
+    dispose() {
+      if (group.disposed) return;
+      group.disposed = true;
       run.groups.delete(group);
-      disconnectNodes(nodes);
+      silentDisconnect(...nodes);
     }
   };
+  if (!sources.length) {
+    silentDisconnect(...nodes);
+    return group;
+  }
   run.groups.add(group);
   for (const source of sources) {
     source.addEventListener(
       "ended",
       () => {
-        group.active -= 1;
-        if (group.active <= 0) group.cleanup();
+        group.remaining -= 1;
+        if (group.remaining <= 0) group.dispose();
       },
       { once: true }
     );
@@ -41,87 +56,80 @@ function registerGroup(run, sources, nodes) {
   return group;
 }
 
-function clearRun(run) {
+function stopRun(run) {
   if (!run || run.stopped) return;
   run.stopped = true;
   for (const group of [...run.groups]) {
-    for (const source of group.sources) {
-      try {
-        source.stop();
-      } catch {
-        continue;
-      }
-    }
-    group.cleanup();
+    for (const source of group.sources) silentStop(source);
+    group.dispose();
   }
   run.groups.clear();
 }
 
-function scheduleEnvelope(param, when, peak, attack, total, release) {
-  const safeTotal = Math.max(0.08, total);
-  const safeAttack = Math.min(attack, safeTotal * 0.45);
-  const safeRelease = Math.min(release, safeTotal * 0.55);
-  const holdEnd = Math.max(when + safeAttack, when + safeTotal - safeRelease);
-  const endAt = holdEnd + safeRelease;
+function applyEnvelope(param, when, peak, attack, length, release) {
+  const total = Math.max(0.08, length);
+  const attackTime = Math.min(attack, total * 0.45);
+  const releaseTime = Math.min(release, total * 0.55);
+  const level = Math.max(peak, 0.0001);
+  const holdStart = when + attackTime;
+  const holdEnd = Math.max(holdStart, when + total - releaseTime);
+  const end = holdEnd + releaseTime;
   param.setValueAtTime(0.0001, when);
-  param.linearRampToValueAtTime(Math.max(peak, 0.0001), when + safeAttack);
-  param.setValueAtTime(Math.max(peak, 0.0001), holdEnd);
-  param.exponentialRampToValueAtTime(0.0001, endAt);
-  return endAt;
+  param.linearRampToValueAtTime(level, holdStart);
+  param.setValueAtTime(level, holdEnd);
+  param.exponentialRampToValueAtTime(0.0001, end);
+  return end;
 }
 
-function schedulePad(ctx, destination, event, when, total, run, fromOffset) {
+function schedulePad(ctx, output, event, when, length, run, offset) {
   const filter = ctx.createBiquadFilter();
   filter.type = "lowpass";
   filter.frequency.setValueAtTime(820, when);
-  filter.frequency.linearRampToValueAtTime(1750, when + Math.min(2, total * 0.6));
+  filter.frequency.linearRampToValueAtTime(1750, when + Math.min(2, length * 0.6));
   filter.Q.value = 0.5;
 
   const gain = ctx.createGain();
-  gain.gain.value = 0;
+  const attack = offset > 0.02 ? 0.18 : 0.55;
+  const end = applyEnvelope(gain.gain, when, event.gain ?? 1, attack, length, 0.85);
   filter.connect(gain);
-  gain.connect(destination);
+  gain.connect(output);
 
-  const attack = fromOffset > 0.02 ? 0.18 : 0.55;
-  const endAt = scheduleEnvelope(gain.gain, when, event.gain ?? 1, attack, total, 0.85);
-
-  const nodes = [filter, gain];
   const sources = [];
+  const nodes = [filter, gain];
   for (const midi of event.notes || []) {
-    const frequency = midiToFreq(midi);
+    const fundamental = midiToFreq(midi);
     const triangle = ctx.createOscillator();
     triangle.type = "triangle";
-    triangle.frequency.value = frequency;
+    triangle.frequency.value = fundamental;
     triangle.detune.value = -5;
     const triangleGain = ctx.createGain();
     triangleGain.gain.value = 0.018;
     triangle.connect(triangleGain);
     triangleGain.connect(filter);
 
-    const sine = ctx.createOscillator();
-    sine.type = "sine";
-    sine.frequency.value = frequency;
-    sine.detune.value = 7;
-    const sineGain = ctx.createGain();
-    sineGain.gain.value = 0.014;
-    sine.connect(sineGain);
-    sineGain.connect(filter);
+    const overtone = ctx.createOscillator();
+    overtone.type = "sine";
+    overtone.frequency.value = fundamental;
+    overtone.detune.value = 7;
+    const overtoneGain = ctx.createGain();
+    overtoneGain.gain.value = 0.014;
+    overtone.connect(overtoneGain);
+    overtoneGain.connect(filter);
 
     triangle.start(when);
-    sine.start(when);
-    triangle.stop(endAt + 0.04);
-    sine.stop(endAt + 0.04);
-    nodes.push(triangle, triangleGain, sine, sineGain);
-    sources.push(triangle, sine);
+    overtone.start(when);
+    triangle.stop(end + 0.04);
+    overtone.stop(end + 0.04);
+    sources.push(triangle, overtone);
+    nodes.push(triangle, triangleGain, overtone, overtoneGain);
   }
-  if (sources.length) registerGroup(run, sources, nodes);
-  else disconnectNodes(nodes);
+  trackSources(run, sources, nodes);
 }
 
-function scheduleBass(ctx, destination, event, when, total, run, fromOffset) {
-  const oscillator = ctx.createOscillator();
-  oscillator.type = "triangle";
-  oscillator.frequency.value = midiToFreq(event.midi);
+function scheduleBass(ctx, output, event, when, length, run, offset) {
+  const low = ctx.createOscillator();
+  low.type = "triangle";
+  low.frequency.value = midiToFreq(event.midi);
   const sub = ctx.createOscillator();
   sub.type = "sine";
   sub.frequency.value = midiToFreq(event.midi);
@@ -133,118 +141,125 @@ function scheduleBass(ctx, destination, event, when, total, run, fromOffset) {
   filter.Q.value = 0.7;
 
   const gain = ctx.createGain();
-  gain.gain.value = 0;
-  oscillator.connect(filter);
+  low.connect(filter);
   sub.connect(filter);
   filter.connect(gain);
-  gain.connect(destination);
+  gain.connect(output);
 
-  const attack = fromOffset > 0.02 ? 0.03 : 0.014;
-  const peak = 0.11 * (event.gain ?? 1);
-  const endAt = scheduleEnvelope(gain.gain, when, peak, attack, total, 0.16);
-
-  oscillator.start(when);
+  const attack = offset > 0.02 ? 0.03 : 0.014;
+  const end = applyEnvelope(gain.gain, when, 0.11 * (event.gain ?? 1), attack, length, 0.16);
+  low.start(when);
   sub.start(when);
-  oscillator.stop(endAt + 0.04);
-  sub.stop(endAt + 0.04);
-  registerGroup(run, [oscillator, sub], [oscillator, sub, filter, gain]);
+  low.stop(end + 0.04);
+  sub.stop(end + 0.04);
+  trackSources(run, [low, sub], [low, sub, filter, gain]);
 }
 
-function schedulePluck(ctx, destination, event, when, total, run) {
-  const oscillator = ctx.createOscillator();
-  oscillator.type = "triangle";
-  oscillator.frequency.value = midiToFreq(event.midi);
-  const harmonic = ctx.createOscillator();
-  harmonic.type = "sine";
-  harmonic.frequency.value = midiToFreq(event.midi + 12);
-  const harmonicGain = ctx.createGain();
-  harmonicGain.gain.value = 0.18;
+function schedulePluck(ctx, output, event, when, length, run) {
+  const tone = ctx.createOscillator();
+  tone.type = "triangle";
+  tone.frequency.value = midiToFreq(event.midi);
+  const shimmer = ctx.createOscillator();
+  shimmer.type = "sine";
+  shimmer.frequency.value = midiToFreq(event.midi + 12);
+  const shimmerGain = ctx.createGain();
+  shimmerGain.gain.value = 0.18;
 
   const filter = ctx.createBiquadFilter();
   filter.type = "lowpass";
   filter.frequency.setValueAtTime(3600, when);
-  filter.frequency.exponentialRampToValueAtTime(1200, when + Math.max(0.05, total));
+  filter.frequency.exponentialRampToValueAtTime(1200, when + Math.max(0.05, length));
   filter.Q.value = 0.8;
 
   const gain = ctx.createGain();
-  const peak = 0.085 * (event.gain ?? 1);
-  const duration = Math.max(0.08, Math.min(total, 1.4));
-  const endAt = when + duration;
+  const duration = Math.max(0.08, Math.min(length, 1.4));
+  const end = when + duration;
   gain.gain.setValueAtTime(0.0001, when);
-  gain.gain.linearRampToValueAtTime(peak, when + 0.008);
-  gain.gain.exponentialRampToValueAtTime(0.0001, endAt);
+  gain.gain.linearRampToValueAtTime(0.085 * (event.gain ?? 1), when + 0.008);
+  gain.gain.exponentialRampToValueAtTime(0.0001, end);
 
-  oscillator.connect(filter);
-  harmonic.connect(harmonicGain);
-  harmonicGain.connect(filter);
+  tone.connect(filter);
+  shimmer.connect(shimmerGain);
+  shimmerGain.connect(filter);
   filter.connect(gain);
-  gain.connect(destination);
+  gain.connect(output);
 
-  oscillator.start(when);
-  harmonic.start(when);
-  oscillator.stop(endAt + 0.04);
-  harmonic.stop(endAt + 0.04);
-  registerGroup(run, [oscillator, harmonic], [oscillator, harmonic, harmonicGain, filter, gain]);
+  tone.start(when);
+  shimmer.start(when);
+  tone.stop(end + 0.04);
+  shimmer.stop(end + 0.04);
+  trackSources(run, [tone, shimmer], [tone, shimmer, shimmerGain, filter, gain]);
 }
 
-function scheduleKick(ctx, destination, event, when, total, run) {
-  const oscillator = ctx.createOscillator();
-  oscillator.type = "sine";
-  const duration = Math.max(0.12, Math.min(total, 0.34));
-  oscillator.frequency.setValueAtTime(138, when);
-  oscillator.frequency.exponentialRampToValueAtTime(44, when + duration * 0.7);
+function scheduleKick(ctx, output, event, when, length, run) {
+  const thump = ctx.createOscillator();
+  thump.type = "sine";
+  const duration = Math.max(0.12, Math.min(length, 0.34));
+  thump.frequency.setValueAtTime(138, when);
+  thump.frequency.exponentialRampToValueAtTime(44, when + duration * 0.7);
   const gain = ctx.createGain();
   gain.gain.setValueAtTime(0.0001, when);
   gain.gain.linearRampToValueAtTime(0.3 * (event.gain ?? 1), when + 0.004);
   gain.gain.exponentialRampToValueAtTime(0.0001, when + duration);
-  oscillator.connect(gain);
-  gain.connect(destination);
-  oscillator.start(when);
-  oscillator.stop(when + duration + 0.03);
-  registerGroup(run, [oscillator], [oscillator, gain]);
+  thump.connect(gain);
+  gain.connect(output);
+  thump.start(when);
+  thump.stop(when + duration + 0.03);
+  trackSources(run, [thump], [thump, gain]);
 }
 
-function scheduleHat(ctx, destination, event, when, total, run, noiseBuffer) {
-  if (!noiseBuffer) return;
-  const source = ctx.createBufferSource();
-  source.buffer = noiseBuffer;
+function scheduleHat(ctx, output, event, when, length, run, noise) {
+  if (!noise) return;
+  const hiss = ctx.createBufferSource();
+  hiss.buffer = noise;
   const filter = ctx.createBiquadFilter();
   filter.type = "highpass";
   filter.frequency.value = 6800;
   const gain = ctx.createGain();
-  const duration = Math.max(0.035, Math.min(total, 0.075));
+  const duration = Math.max(0.035, Math.min(length, 0.075));
   gain.gain.setValueAtTime(0.0001, when);
   gain.gain.linearRampToValueAtTime(0.036 * (event.gain ?? 1), when + 0.002);
   gain.gain.exponentialRampToValueAtTime(0.0001, when + duration);
-  source.connect(filter);
+  hiss.connect(filter);
   filter.connect(gain);
-  gain.connect(destination);
-  source.start(when);
-  source.stop(when + duration + 0.02);
-  registerGroup(run, [source], [source, filter, gain]);
+  gain.connect(output);
+  hiss.start(when);
+  hiss.stop(when + duration + 0.02);
+  trackSources(run, [hiss], [hiss, filter, gain]);
 }
 
-function scheduleMusicEvent(ctx, destination, event, when, total, run, fromOffset, noiseBuffer) {
-  if (event.type === "kick" || event.type === "hat") {
-    if (fromOffset > 0.02) return;
-    if (event.type === "kick") scheduleKick(ctx, destination, event, when, total, run);
-    else scheduleHat(ctx, destination, event, when, total, run, noiseBuffer);
-    return;
+function scheduleEvent(ctx, output, event, when, length, run, offset, noise) {
+  switch (event.type) {
+    case "kick":
+      if (offset <= 0.02) scheduleKick(ctx, output, event, when, length, run);
+      return;
+    case "hat":
+      if (offset <= 0.02) scheduleHat(ctx, output, event, when, length, run, noise);
+      return;
+    case "pluck":
+      if (offset <= 0.04) schedulePluck(ctx, output, event, when, length, run);
+      return;
+    case "bass":
+      if (length >= 0.08) scheduleBass(ctx, output, event, when, length, run, offset);
+      return;
+    case "pad":
+      if (length >= 0.12) schedulePad(ctx, output, event, when, length, run, offset);
+      return;
+    default:
+      return;
   }
-  if (event.type === "pluck") {
-    if (fromOffset > 0.04) return;
-    schedulePluck(ctx, destination, event, when, total, run);
-    return;
+}
+
+function makeNoise(ctx) {
+  const frames = Math.floor(ctx.sampleRate * NOISE_DURATION);
+  const buffer = ctx.createBuffer(1, frames, ctx.sampleRate);
+  const channel = buffer.getChannelData(0);
+  let state = 0x1234567;
+  for (let index = 0; index < frames; index += 1) {
+    state = (state * 1664525 + 1013904223) >>> 0;
+    channel[index] = (state / 4294967296) * 2 - 1;
   }
-  if (event.type === "bass") {
-    if (total < 0.08) return;
-    scheduleBass(ctx, destination, event, when, total, run, fromOffset);
-    return;
-  }
-  if (event.type === "pad") {
-    if (total < 0.12) return;
-    schedulePad(ctx, destination, event, when, total, run, fromOffset);
-  }
+  return buffer;
 }
 
 export class AudioEngine {
@@ -263,47 +278,54 @@ export class AudioEngine {
 
   async ensure() {
     if (this.ctx) return this.ctx;
-    const Ctor = globalThis.AudioContext || globalThis.webkitAudioContext;
-    if (!Ctor) throw new Error("This browser does not support Web Audio.");
-    const ctx = new Ctor({ latencyHint: "interactive" });
-    this.ctx = ctx;
-
-    this.master = ctx.createGain();
-    this.master.gain.value = 1;
-    this.compressor = ctx.createDynamicsCompressor();
-    this.compressor.threshold.value = -18;
-    this.compressor.knee.value = 20;
-    this.compressor.ratio.value = 4;
-    this.compressor.attack.value = 0.005;
-    this.compressor.release.value = 0.2;
-
-    this.musicBus = ctx.createGain();
-    this.voiceBus = ctx.createGain();
-    this.musicBus.connect(this.master);
-    this.voiceBus.connect(this.master);
-    this.master.connect(this.compressor);
-    this.compressor.connect(ctx.destination);
-
-    if (ctx.createMediaStreamDestination) {
-      try {
-        this.exportDestination = ctx.createMediaStreamDestination();
-        this.compressor.connect(this.exportDestination);
-      } catch {
-        this.exportDestination = null;
+    const Context = globalThis.AudioContext || globalThis.webkitAudioContext;
+    if (!Context) throw new Error("This browser does not support Web Audio.");
+    let ctx;
+    try {
+      ctx = new Context({ latencyHint: "interactive" });
+      const master = ctx.createGain();
+      master.gain.value = 1;
+      const compressor = ctx.createDynamicsCompressor();
+      compressor.threshold.value = -18;
+      compressor.knee.value = 20;
+      compressor.ratio.value = 4;
+      compressor.attack.value = 0.005;
+      compressor.release.value = 0.2;
+      const musicBus = ctx.createGain();
+      const voiceBus = ctx.createGain();
+      musicBus.connect(master);
+      voiceBus.connect(master);
+      master.connect(compressor);
+      compressor.connect(ctx.destination);
+      let exportDestination = null;
+      if (typeof ctx.createMediaStreamDestination === "function") {
+        try {
+          exportDestination = ctx.createMediaStreamDestination();
+          compressor.connect(exportDestination);
+        } catch {
+          exportDestination = null;
+        }
       }
+      this.ctx = ctx;
+      this.master = master;
+      this.compressor = compressor;
+      this.musicBus = musicBus;
+      this.voiceBus = voiceBus;
+      this.exportDestination = exportDestination;
+      this.noiseBuffer = makeNoise(ctx);
+      this.applyVolumes();
+      return ctx;
+    } catch (error) {
+      if (ctx && typeof ctx.close === "function") ctx.close().catch(() => {});
+      this.ctx = null;
+      this.master = null;
+      this.compressor = null;
+      this.musicBus = null;
+      this.voiceBus = null;
+      this.exportDestination = null;
+      this.noiseBuffer = null;
+      throw error;
     }
-
-    const length = Math.floor(ctx.sampleRate * 0.35);
-    const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
-    const data = buffer.getChannelData(0);
-    let seed = 0x1234567;
-    for (let index = 0; index < length; index += 1) {
-      seed = (seed * 1664525 + 1013904223) >>> 0;
-      data[index] = (seed / 4294967296) * 2 - 1;
-    }
-    this.noiseBuffer = buffer;
-    this.applyVolumes();
-    return ctx;
   }
 
   async unlock() {
@@ -319,16 +341,20 @@ export class AudioEngine {
   }
 
   now() {
-    return this.ctx?.currentTime || 0;
+    return this.ctx ? this.ctx.currentTime : 0;
   }
 
   get exportStream() {
-    return this.exportDestination?.stream || null;
+    return this.exportDestination ? this.exportDestination.stream : null;
   }
 
   setVolumes({ music, voice } = {}) {
-    if (Number.isFinite(Number(music))) this.volumes.music = clamp(Number(music), 0, 1);
-    if (Number.isFinite(Number(voice))) this.volumes.voice = clamp(Number(voice), 0, 1);
+    if (music !== undefined && Number.isFinite(Number(music))) {
+      this.volumes.music = clamp(Number(music), 0, 1);
+    }
+    if (voice !== undefined && Number.isFinite(Number(voice))) {
+      this.volumes.voice = clamp(Number(voice), 0, 1);
+    }
     this.applyVolumes();
   }
 
@@ -340,21 +366,16 @@ export class AudioEngine {
   }
 
   stopFilm() {
-    clearRun(this.run);
+    stopRun(this.run);
     this.run = null;
   }
 
   stopClip() {
     const clip = this.clip;
-    this.clip = null;
     if (!clip) return;
-    try {
-      clip.source.stop();
-    } catch {
-      disconnectNodes([clip.source, clip.gain]);
-      return;
-    }
-    disconnectNodes([clip.source, clip.gain]);
+    this.clip = null;
+    silentStop(clip.source);
+    silentDisconnect(clip.source, clip.gain);
   }
 
   stopAll() {
@@ -375,8 +396,8 @@ export class AudioEngine {
     this.run = run;
     if (total <= 0) return run;
 
-    const plan = planMusic(project.music?.mood, total, project.seed);
-    for (const event of plan.events) {
+    const music = planMusic(project.music?.mood, total, project.seed);
+    for (const event of music.events) {
       const eventEnd = event.time + event.dur;
       if (eventEnd <= startAt + 0.001) continue;
       const playFrom = Math.max(event.time, startAt);
@@ -384,13 +405,13 @@ export class AudioEngine {
       const length = playUntil - playFrom;
       if (length <= 0.02) continue;
       const when = origin + (playFrom - startAt);
-      const fromOffset = Math.max(0, startAt - event.time);
-      scheduleMusicEvent(ctx, this.musicBus, event, when, length, run, fromOffset, this.noiseBuffer);
+      scheduleEvent(ctx, this.musicBus, event, when, length, run, Math.max(0, startAt - event.time), this.noiseBuffer);
     }
 
     for (const entry of timeline.scenes || []) {
-      if (!entry.narrationDuration) continue;
-      const buffer = buffers.get(entry.scene.id);
+      const scene = entry.scene;
+      if (!scene || !entry.narrationDuration) continue;
+      const buffer = buffers.get(scene.id);
       if (!buffer) continue;
       const clipStart = entry.narrationStart;
       const clipEnd = clipStart + Math.min(entry.narrationDuration, buffer.duration);
@@ -402,18 +423,16 @@ export class AudioEngine {
       const source = ctx.createBufferSource();
       source.buffer = buffer;
       const gain = ctx.createGain();
-      gain.gain.value = 0.92;
+      gain.gain.value = VOICE_CLIP_GAIN;
       source.connect(gain);
       gain.connect(this.voiceBus);
-      const when = origin + (playFrom - startAt);
-      const offset = Math.max(0, playFrom - clipStart);
       try {
-        source.start(when, offset, length);
+        source.start(origin + (playFrom - startAt), Math.max(0, playFrom - clipStart), length);
       } catch {
-        disconnectNodes([source, gain]);
+        silentDisconnect(source, gain);
         continue;
       }
-      registerGroup(run, [source], [source, gain]);
+      trackSources(run, [source], [source, gain]);
     }
 
     return run;
@@ -426,7 +445,7 @@ export class AudioEngine {
     const source = ctx.createBufferSource();
     source.buffer = buffer;
     const gain = ctx.createGain();
-    gain.gain.value = 0.94;
+    gain.gain.value = AUDITION_GAIN;
     source.connect(gain);
     gain.connect(this.voiceBus);
     const clip = { source, gain, onEnded };
@@ -435,7 +454,7 @@ export class AudioEngine {
       "ended",
       () => {
         if (this.clip === clip) this.clip = null;
-        disconnectNodes([source, gain]);
+        silentDisconnect(source, gain);
         try {
           onEnded?.();
         } catch {
@@ -444,7 +463,13 @@ export class AudioEngine {
       },
       { once: true }
     );
-    source.start();
+    try {
+      source.start();
+    } catch (error) {
+      if (this.clip === clip) this.clip = null;
+      silentDisconnect(source, gain);
+      throw error;
+    }
     return clip;
   }
 
@@ -453,7 +478,7 @@ export class AudioEngine {
     const copy = arrayBuffer instanceof ArrayBuffer ? arrayBuffer.slice(0) : arrayBuffer;
     return new Promise((resolve, reject) => {
       let settled = false;
-      const done = (buffer) => {
+      const succeed = (buffer) => {
         if (settled) return;
         settled = true;
         resolve(buffer);
@@ -464,8 +489,8 @@ export class AudioEngine {
         reject(error || new Error("Could not decode audio."));
       };
       try {
-        const maybe = ctx.decodeAudioData(copy, done, fail);
-        if (maybe && typeof maybe.then === "function") maybe.then(done).catch(fail);
+        const pending = ctx.decodeAudioData(copy, succeed, fail);
+        if (pending && typeof pending.then === "function") pending.then(succeed).catch(fail);
       } catch (error) {
         fail(error);
       }
