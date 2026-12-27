@@ -1,0 +1,12 @@
+{
+  "name": "Kinetext",
+  "slug": "text-to-video",
+  "type": "static-web-app",
+  "status": "ready",
+  "tagline": "Kinetext — a film-making-friendly platform that turns text into video",
+  "url": "https://nanapaknanapak-huemirit.github.io/text-to-video/",
+  "repository": "https://github.com/nanapaknanapak-huemirit/text-to-video",
+  "stack": ["vanilla ES modules", "Canvas 2D", "Web Audio API", "MediaRecorder API", "IndexedDB", "Service Worker"],
+  "runtimeDependencies": 0,
+  "license": "MIT"
+}
