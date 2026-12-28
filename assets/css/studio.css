@@ -704,7 +704,7 @@
 
 .tab-list {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 4px;
   padding: 8px 8px 0;
   border-bottom: 1px solid rgba(255, 255, 255, 0.09);
@@ -1168,6 +1168,22 @@
   line-height: 1.2;
 }
 
+.section-pill {
+  display: inline-block;
+  overflow: hidden;
+  max-width: 150px;
+  min-height: 23px;
+  padding: 4px 7px;
+  border: 1px solid rgba(255, 201, 92, 0.22);
+  border-radius: 999px;
+  background: rgba(255, 201, 92, 0.09);
+  color: var(--amber);
+  font-size: 0.66rem;
+  line-height: 1.15;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .voice-pill {
   display: inline-block;
   overflow: hidden;
@@ -1469,6 +1485,32 @@
 
 .music-grid {
   grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.song-genre-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.song-lyrics {
+  min-height: 232px;
+}
+
+.song-block {
+  margin-top: 22px;
+}
+
+.genre-card {
+  align-items: flex-start;
+  border-style: solid;
+}
+
+.genre-card .choice-copy span {
+  line-height: 1.45;
+}
+
+.song-summary-card {
+  margin-top: 4px;
+  margin-bottom: 4px;
 }
 
 .ratio-grid {
@@ -1933,7 +1975,8 @@
   }
 
   .theme-grid,
-  .music-grid {
+  .music-grid,
+  .song-genre-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
@@ -2028,8 +2071,8 @@
     flex-direction: column;
     gap: 4px;
     min-height: 52px;
-    padding: 7px 4px;
-    font-size: 0.68rem;
+    padding: 7px 2px;
+    font-size: 0.64rem;
   }
 
   .tab-panels {
@@ -2049,7 +2092,8 @@
   }
 
   .theme-grid,
-  .music-grid {
+  .music-grid,
+  .song-genre-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 

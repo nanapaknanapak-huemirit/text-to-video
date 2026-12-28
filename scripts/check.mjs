@@ -75,6 +75,7 @@ const required = [
   "assets/js/rng.js",
   "assets/js/samples.js",
   "assets/js/script.js",
+  "assets/js/song.js",
   "assets/js/state.js",
   "assets/js/storage.js",
   "assets/js/themes.js",

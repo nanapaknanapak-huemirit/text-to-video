@@ -42,9 +42,10 @@ import {
   saveProject
 } from "./storage.js";
 import { clamp } from "./rng.js";
+import { SONG_GENRES, analyzeSong, blendLabel, composeSong, formatSongSummary, normalizeSong, songBpm } from "./song.js";
 
 const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
-const TABS = ["script", "scenes", "look", "sound"];
+const TABS = ["script", "song", "scenes", "look", "sound"];
 const IDS = [
   "preview-canvas",
   "stage",
@@ -73,10 +74,12 @@ const IDS = [
   "reset-project",
   "editor-panel",
   "tab-script",
+  "tab-song",
   "tab-scenes",
   "tab-look",
   "tab-sound",
   "panel-script",
+  "panel-song",
   "panel-scenes",
   "panel-look",
   "panel-sound",
@@ -87,6 +90,13 @@ const IDS = [
   "build-storyboard",
   "clear-script",
   "sample-list",
+  "song-lyrics",
+  "song-lyrics-count",
+  "song-genre-grid",
+  "song-blend-summary",
+  "song-summary",
+  "build-song",
+  "disable-song",
   "timing-summary",
   "timing-warning",
   "add-scene",
@@ -243,12 +253,14 @@ class Studio {
     for (const id of IDS) this.dom[camelName(id)] = document.getElementById(id);
     this.dom.panels = {
       script: this.dom.panelScript,
+      song: this.dom.panelSong,
       scenes: this.dom.panelScenes,
       look: this.dom.panelLook,
       sound: this.dom.panelSound
     };
     this.dom.tabs = {
       script: this.dom.tabScript,
+      song: this.dom.tabSong,
       scenes: this.dom.tabScenes,
       look: this.dom.tabLook,
       sound: this.dom.tabSound
@@ -299,6 +311,22 @@ class Studio {
           { type: "button", class: "choice-card music-card", dataset: { mood: mood.id }, "aria-pressed": "false" },
           element("span", { class: "music-mark", "aria-hidden": "true" }, svgIcon(mood.id === "none" ? "mute" : "music")),
           element("span", { class: "choice-copy" }, element("strong", { text: mood.label }), element("span", { text: mood.blurb }))
+        )
+      );
+    }
+
+    this.dom.songGenreGrid.replaceChildren();
+    for (const genre of SONG_GENRES) {
+      this.dom.songGenreGrid.append(
+        element(
+          "button",
+          { type: "button", class: "choice-card genre-card", dataset: { genre: genre.id }, "aria-pressed": "false" },
+          element(
+            "span",
+            { class: "choice-copy" },
+            element("strong", { text: `${genre.name} · ${genre.bpm} BPM` }),
+            element("span", { text: genre.blurb })
+          )
         )
       );
     }
@@ -433,6 +461,28 @@ class Studio {
       this.dom.tabs[key].disabled = this.exportState.busy || (recording && key !== "scenes");
     }
     if (recording) this.setTab("scenes", { force: true });
+    this.syncSongUi();
+  }
+
+  syncSongUi() {
+    const raw = String(this.project.song?.lyrics ?? "");
+    const locked = this.exportState.busy || Boolean(this.recordingSceneId);
+    this.dom.songLyricsCount.textContent = `${raw.length} / ${LIMITS.lyricsChars}`;
+    this.dom.songLyrics.disabled = locked;
+    this.dom.buildSong.disabled = !raw.trim() || locked;
+    this.dom.disableSong.hidden = !this.project.song?.enabled;
+    this.dom.disableSong.disabled = locked;
+    for (const button of this.dom.songGenreGrid.querySelectorAll("[data-genre]")) {
+      const active = this.project.song.genres.includes(button.dataset.genre);
+      button.classList.toggle("is-active", active);
+      button.setAttribute("aria-pressed", String(active));
+      button.disabled = locked;
+    }
+    this.dom.songBlendSummary.textContent = blendLabel(this.project.song.genres);
+    const analysis = analyzeSong({ lyrics: raw, genres: this.project.song.genres }, this.project.seed);
+    this.dom.songSummary.textContent = formatSongSummary(analysis);
+    this.dom.songSummary.classList.toggle("is-warning", analysis.warnings.length > 0);
+    this.updateAudioSummary();
   }
 
   syncThemeSelection() {
@@ -480,6 +530,10 @@ class Studio {
   }
 
   updateAudioSummary() {
+    if (this.project.song?.enabled) {
+      this.dom.audioSummary.textContent = `Song mode on · ${blendLabel(this.project.song.genres)} blend · ${songBpm(this.project.song.genres)} BPM. The film music bed is paused; the song mix plays with synthesized vocals.`;
+      return;
+    }
     const mood = MUSIC_MOODS.find((item) => item.id === this.project.music.mood) || MUSIC_MOODS[0];
     const voiced = countNarratedScenes(this.project);
     const total = this.project.scenes.length;
@@ -687,6 +741,7 @@ class Studio {
         "div",
         { class: "scene-heading" },
         element("span", { class: "scene-number", text: `Scene ${String(index + 1).padStart(2, "0")}` }),
+        scene.section ? element("span", { class: "section-pill", text: scene.section }) : null,
         this.timingLabel(scene),
         scene.narration
           ? element("span", {
@@ -841,12 +896,14 @@ class Studio {
   applyProject() {
     this.dom.scriptTitle.value = this.project.title;
     this.dom.scriptInput.value = this.project.script;
+    this.dom.songLyrics.value = this.project.song.lyrics;
     this.dom.seedInput.value = String(this.project.seed);
     this.syncVolumeLabels();
     this.syncThemeSelection();
     this.syncRatioSelection();
     this.syncMusicSelection();
     this.syncScriptMeta();
+    this.syncSongUi();
     this.applyRatio(this.project.ratio);
     this.renderScenes();
     this.refreshUi();
@@ -1072,8 +1129,9 @@ class Studio {
       return;
     }
     if (this.project.scenes.length && (this.scriptDirty || this.storyboardTouched)) {
+      const songNote = this.project.song.enabled ? " This also exits song mode." : "";
       const confirmed = window.confirm(
-        "Rebuild the storyboard from your script? Scene edits that no longer match the script will be replaced, and unmatched narration will be removed."
+        `Rebuild the storyboard from your script? Scene edits that no longer match the script will be replaced, and unmatched narration will be removed.${songNote}`
       );
       if (!confirmed) return;
     }
@@ -1081,7 +1139,10 @@ class Studio {
     this.stopClipAudition();
     this.audio.stopAll();
     const fresh = parseScript(script);
-    const merged = mergeSceneEdits(this.project.scenes, fresh);
+    const merged = mergeSceneEdits(this.project.scenes, fresh).map((scene) => {
+      delete scene.section;
+      return scene;
+    });
     const keepScenes = new Set(merged.map((scene) => scene.id));
     const keepNarrations = new Set(merged.filter((scene) => scene.narration).map((scene) => scene.id));
     for (const id of [...this.buffers.keys()]) {
@@ -1089,6 +1150,7 @@ class Studio {
     }
     this.project.script = script;
     this.project.scenes = merged;
+    this.project.song.enabled = false;
     this.dom.scriptInput.value = script;
     this.scriptDirty = false;
     this.storyboardTouched = false;
@@ -1099,16 +1161,82 @@ class Studio {
     this.renderScenes();
     this.refreshUi();
     this.syncScriptMeta();
+    this.syncSongUi();
     this.saveNow();
     pruneNarrationBlobs(keepNarrations).catch(() => undefined);
     this.setTab("scenes", { force: true });
     this.toast(`Storyboard built — ${merged.length} scene${merged.length === 1 ? "" : "s"}.`, "success");
   }
 
+  async buildSong() {
+    if (this.recordingSceneId || this.exportState.busy) return;
+    const lyrics = String(this.project.song.lyrics ?? "").trim();
+    if (!lyrics) {
+      this.toast("Write some lyrics first.", "warn");
+      this.dom.songLyrics.focus();
+      return;
+    }
+    const analysis = analyzeSong({ lyrics, genres: this.project.song.genres }, this.project.seed);
+    if (!analysis.lineCount) {
+      this.toast("Add at least one lyric line to compose a song.", "warn");
+      this.dom.songLyrics.focus();
+      return;
+    }
+    if (this.project.scenes.length) {
+      const confirmed = window.confirm("Compose this song video? It replaces the current storyboard and removes its narration.");
+      if (!confirmed) return;
+    }
+    if (this.playing) this.stopPlayback();
+    this.stopClipAudition();
+    this.audio.stopAll();
+    const result = composeSong({ lyrics, genres: this.project.song.genres, seed: this.project.seed });
+    if (!result.scenes.length) {
+      this.toast("Could not build scenes from those lyrics.", "error");
+      return;
+    }
+    this.buffers.clear();
+    clearNarrationBlobs().catch(() => undefined);
+    this.resetExport();
+    this.project.song = normalizeSong({ ...this.project.song, enabled: true, lyrics });
+    this.project.script = result.script;
+    this.project.scenes = result.scenes;
+    this.project.theme = result.theme;
+    this.selectedSceneId = result.scenes[0]?.id || null;
+    this.scriptDirty = false;
+    this.storyboardTouched = true;
+    this.lastActiveSceneId = null;
+    this.timeline = buildTimeline(this.project);
+    const first = this.timeline.scenes[0];
+    this.previewTime = first ? this.previewTimeFor(first) : 0;
+    this.dom.scriptInput.value = this.project.script;
+    this.dom.songLyrics.value = this.project.song.lyrics;
+    this.renderer?.invalidateLayouts();
+    this.syncThemeSelection();
+    this.syncScriptMeta();
+    this.syncSongUi();
+    this.renderScenes();
+    this.refreshUi();
+    this.saveNow();
+    this.setTab("scenes", { force: true });
+    const warning = result.warnings.length ? ` ${result.warnings[0]}` : "";
+    this.toast(`Song video composed — ${result.lineCount} line${result.lineCount === 1 ? "" : "s"} · ${result.bpm} BPM · ${result.theme} theme.${warning}`, "success");
+  }
+
+  async disableSongMode() {
+    if (this.recordingSceneId || this.exportState.busy) return;
+    if (!this.project.song?.enabled) return;
+    this.project.song.enabled = false;
+    this.syncSongUi();
+    this.scheduleSave();
+    if (this.playing) await this.startPlayback(this.clampTime(this.previewTime));
+    else this.drawPreview(this.previewTime);
+    this.toast("Song mode off — the film score is back.", "info");
+  }
+
   async clearDraft() {
     if (this.recordingSceneId || this.exportState.busy) return;
     if (!this.project.script && !this.project.scenes.length) return;
-    const confirmed = window.confirm("Clear the script and storyboard? This also removes all narration from the storyboard.");
+    const confirmed = window.confirm("Clear the script, song lyrics and storyboard? This also removes all narration from the storyboard.");
     if (!confirmed) return;
     if (this.playing) this.stopPlayback();
     this.stopClipAudition();
@@ -1118,6 +1246,7 @@ class Studio {
     this.resetExport();
     this.project.script = "";
     this.project.scenes = [];
+    this.project.song = normalizeSong(null);
     this.selectedSceneId = null;
     this.previewTime = 0;
     this.scriptDirty = false;
@@ -1125,9 +1254,11 @@ class Studio {
     this.lastActiveSceneId = null;
     this.timeline = buildTimeline(this.project);
     this.dom.scriptInput.value = "";
+    this.dom.songLyrics.value = "";
     this.renderScenes();
     this.refreshUi();
     this.syncScriptMeta();
+    this.syncSongUi();
     this.setTab("script", { force: true });
     this.scheduleSave(0);
     this.toast("Draft cleared. Start with a new sentence.", "info");
@@ -1549,7 +1680,7 @@ class Studio {
 
   async resetProject() {
     if (this.recordingSceneId || this.exportState.busy) return;
-    const confirmed = window.confirm("Reset the project to the sample film? Your script, scenes, and narration will be cleared.");
+    const confirmed = window.confirm("Reset the project to the sample film? Your script, song lyrics, scenes, and narration will be cleared.");
     if (!confirmed) return;
     clearSavedProject();
     await this.replaceProject(createDefaultProject(), { clearAudio: true, message: "Project reset to the sample film." });
@@ -1809,6 +1940,41 @@ class Studio {
         message: `Loaded “${sample.title}”.`
       });
     });
+
+    this.dom.songLyrics.addEventListener("input", () => {
+      if (this.recordingSceneId || this.exportState.busy) return;
+      if (this.dom.songLyrics.value.length > LIMITS.lyricsChars) {
+        this.dom.songLyrics.value = this.dom.songLyrics.value.slice(0, LIMITS.lyricsChars);
+      }
+      this.project.song.lyrics = this.dom.songLyrics.value;
+      this.syncSongUi();
+      this.scheduleSave();
+    });
+    this.dom.songGenreGrid.addEventListener("click", async (event) => {
+      const button = event.target.closest("[data-genre]");
+      if (!button || this.recordingSceneId || this.exportState.busy) return;
+      const id = button.dataset.genre;
+      if (!SONG_GENRES.some((genre) => genre.id === id)) return;
+      const current = this.project.song.genres;
+      if (current.includes(id)) {
+        if (current.length === 1) {
+          this.toast("Keep at least one genre in the blend.", "warn");
+          return;
+        }
+        this.project.song.genres = current.filter((item) => item !== id);
+      } else {
+        if (current.length >= LIMITS.songGenres) {
+          this.toast(`Blend up to ${LIMITS.songGenres} genres at once.`, "warn");
+          return;
+        }
+        this.project.song.genres = [...current, id];
+      }
+      this.syncSongUi();
+      this.scheduleSave();
+      if (this.playing) await this.startPlayback(this.clampTime(this.previewTime));
+    });
+    this.dom.buildSong.addEventListener("click", () => this.buildSong());
+    this.dom.disableSong.addEventListener("click", () => this.disableSongMode());
 
     this.dom.addScene.addEventListener("click", () => this.addScene());
     this.dom.scenesEmptyAction.addEventListener("click", () => this.setTab("script"));

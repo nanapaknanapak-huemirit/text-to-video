@@ -249,6 +249,10 @@
                   <svg class="icon" aria-hidden="true"><use href="#i-text"/></svg>
                   <span>Script</span>
                 </button>
+                <button id="tab-song" class="tab-button" type="button" role="tab" aria-selected="false" aria-controls="panel-song" data-tab="song" tabindex="-1">
+                  <svg class="icon" aria-hidden="true"><use href="#i-music"/></svg>
+                  <span>Song</span>
+                </button>
                 <button id="tab-scenes" class="tab-button" type="button" role="tab" aria-selected="false" aria-controls="panel-scenes" data-tab="scenes" tabindex="-1">
                   <svg class="icon" aria-hidden="true"><use href="#i-film"/></svg>
                   <span>Scenes</span>
@@ -305,10 +309,58 @@
                   </div>
                 </section>
 
+                <section id="panel-song" class="tab-panel" role="tabpanel" aria-labelledby="tab-song" hidden>
+                  <div class="panel-head">
+                    <div>
+                      <span class="mini-label">02 / Song</span>
+                      <h3>Turn lyrics into a song video.</h3>
+                      <p>Write lyric lines and blend one or more genres into a single arrangement. Each line becomes a timed scene with a synthesized vocal melody.</p>
+                    </div>
+                  </div>
+
+                  <div class="field-row">
+                    <label class="field-label" for="song-lyrics">Lyrics</label>
+                    <span class="field-hint">[Verse] and [Chorus] mark sections</span>
+                  </div>
+                  <textarea id="song-lyrics" class="script-input song-lyrics" rows="10" maxlength="4000" placeholder="[Verse]&#10;Neon on the window, a city in bloom&#10;Every little heartbeat is making room&#10;&#10;[Chorus]&#10;Turn it up, let the whole street sing"></textarea>
+                  <div class="editor-meta">
+                    <span id="song-lyrics-count" class="meta-chip">0 / 4000</span>
+                    <span class="meta-hint">Each lyric line becomes a scene</span>
+                  </div>
+
+                  <div class="look-block song-block">
+                    <div class="block-head">
+                      <span class="field-label">Genre blend</span>
+                      <span id="song-blend-summary" class="meta-chip">Pop</span>
+                    </div>
+                    <div id="song-genre-grid" class="choice-grid song-genre-grid"></div>
+                  </div>
+
+                  <div class="audio-card song-summary-card">
+                    <div>
+                      <span class="mini-label">Song preview</span>
+                      <p id="song-summary">Add lyrics to preview the blend.</p>
+                    </div>
+                  </div>
+
+                  <div class="panel-actions">
+                    <button id="build-song" class="button button-primary" type="button" disabled>
+                      Compose song + video
+                      <svg class="icon" aria-hidden="true"><use href="#i-arrow-right"/></svg>
+                    </button>
+                    <button id="disable-song" class="button button-ghost" type="button" hidden>Return to film score</button>
+                  </div>
+
+                  <div class="panel-tip">
+                    <svg class="icon" aria-hidden="true"><use href="#i-music"/></svg>
+                    <p><strong>Live genre blend</strong> layers drums, bass, harmony and hooks from up to four genres in the same track. Composing also picks a matching visual theme, tempo and motion — you can keep editing every scene or switch the look afterward.</p>
+                  </div>
+                </section>
+
                 <section id="panel-scenes" class="tab-panel" role="tabpanel" aria-labelledby="tab-scenes" hidden>
                   <div class="panel-head panel-head-split">
                     <div>
-                      <span class="mini-label">02 / Scenes</span>
+                      <span class="mini-label">03 / Scenes</span>
                       <h3>Direct it, beat by beat.</h3>
                       <p>Rewrite any scene, choose its motion, or pin its timing. Add a voice take up to 30 seconds per scene.</p>
                     </div>
@@ -341,7 +393,7 @@
                 <section id="panel-look" class="tab-panel" role="tabpanel" aria-labelledby="tab-look" hidden>
                   <div class="panel-head">
                     <div>
-                      <span class="mini-label">03 / Look</span>
+                      <span class="mini-label">04 / Look</span>
                       <h3>Set the visual language.</h3>
                       <p>Pick a type system and palette, frame it for the feed or the cinema, then dial in a backdrop variation.</p>
                     </div>
@@ -381,7 +433,7 @@
                 <section id="panel-sound" class="tab-panel" role="tabpanel" aria-labelledby="tab-sound" hidden>
                   <div class="panel-head">
                     <div>
-                      <span class="mini-label">04 / Sound</span>
+                      <span class="mini-label">05 / Sound</span>
                       <h3>Score the cut.</h3>
                       <p>Every music bed is composed live in your browser from the seed — no loops, no downloads. Narration sits above the mix.</p>
                     </div>

@@ -4,7 +4,7 @@
 
 Live studio: [nanapaknanapak-huemirit.github.io/text-to-video](https://nanapaknanapak-huemirit.github.io/text-to-video/)
 
-Kinetext is a local-first, browser-native kinetic typography studio. Write or paste a script, build a storyboard, direct type and motion, add a generated score and optional narration, preview it in motion, and export a real video file — with no accounts, no backend and no uploads.
+Kinetext is a local-first, browser-native kinetic typography studio. Write or paste a script, build a storyboard, direct type and motion, add a generated score and optional narration, or turn lyrics into a blended song with its own music video — then preview it in motion and export a real video file, with no accounts, no backend and no uploads.
 
 ## What it does
 
@@ -13,6 +13,7 @@ Kinetext is a local-first, browser-native kinetic typography studio. Write or pa
 - **Five art directions** — Aurora, Paper, Neon, Sunset and Noir, each with its own type, palette and default motion.
 - **Per-scene direction** — override motion (Rise, Mask reveal, Slide in, Pop, Type on), pin a fixed duration from 1 to 20 seconds, or let narration extend a scene.
 - **Generated music beds** — Warm tape, Soft pulse and Cinematic drift are composed live with the Web Audio API from the project seed; no loops or audio assets.
+- **Song mode** — paste lyrics with optional `[Verse]`, `[Chorus]`, `[Bridge]` and other section headers, blend up to four of six genres (Pop, Hip-hop, Electronic, Rock, Folk, Cinematic), and compose a one-scene-per-line music video with blended synthesized instruments and vowel vocals. Up to 4,000 lyric characters and 40 lines (one scene per line), inside the 2:00 limit.
 - **Narration** — record with the microphone or upload an audio file, up to 30 seconds per scene. Clips are decoded, attached to the scene and mixed with the music.
 - **Live preview** — transport controls, timeline scrubbing, scene markers, loop, and per-scene preview jumps.
 - **Real video export** — records the canvas and mixed audio in real time at 30 fps, preferring WebM (VP9/Opus) with MP4/other MediaRecorder fallbacks. Maximum film length is 2:00.
@@ -60,9 +61,10 @@ assets/js/state.js          Project defaults, normalization and serialization
 assets/js/timeline.js       Scene durations and cumulative timeline
 assets/js/layout.js         Font stacks and auto-fit text layout
 assets/js/music.js          Deterministic music event planning
+assets/js/song.js           Song genres, lyric parsing, composition and blended song planning
 assets/js/mime.js           Video/audio MIME probing and helpers
 assets/js/render.js         Canvas renderer: backdrops, type, motion, grain
-assets/js/audio.js          Web Audio engine, buses, music, narration, export stream
+assets/js/audio.js          Web Audio engine, buses, song/film music, vocals, narration, export stream
 assets/js/narration.js      Upload validation and microphone recorder
 assets/js/exporter.js       Real-time canvas + audio MediaRecorder export
 assets/js/storage.js        localStorage project store + IndexedDB narration store

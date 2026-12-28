@@ -25,7 +25,10 @@ export const LIMITS = Object.freeze({
   autoSceneChars: 150,
   autoSceneWords: 22,
   autoChunkWords: 16,
-  autoChunkChars: 120
+  autoChunkChars: 120,
+  lyricsChars: 4000,
+  songLines: 40,
+  songGenres: 4
 });
 
 export const RATIOS = Object.freeze({

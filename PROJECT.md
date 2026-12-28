@@ -13,9 +13,10 @@
 1. **Landing page** introduces the positioning, the three-step workflow (write, direct, export), the craft features, practical export notes and privacy posture.
 2. **Studio**
    - Script tab: film title, script editor, character count, unbuilt-edit indicator, storyboard builder, clear draft and four sample films.
-   - Scenes tab: timing summary and 2:00 warning, add scene, scene cards with inline text, motion select, auto/fixed timing and duration, narration record/upload/listen/remove.
+   - Song tab: lyrics editor with character count, six genre cards with up to four blended at once, live blend/tempo/section/length summary, compose button, and return-to-film control when song mode is active.
+   - Scenes tab: timing summary and 2:00 warning, add scene, scene cards with inline text, motion select, auto/fixed timing and duration, narration record/upload/listen/remove. In song mode, cards show their lyric section pill.
    - Look tab: theme cards, aspect-ratio cards, live resolution badge and deterministic seed shuffle.
-   - Sound tab: generated music moods, music/voice volume sliders, narration summary and shortcut to Scenes.
+   - Sound tab: generated music moods, music/voice volume sliders, narration summary and shortcut to Scenes; reports the active song blend and pauses the film music bed while song mode is on.
    - Preview column: orientation-aware canvas, empty state, inline play button, transport, scrubber with scene markers, and export card with progress, cancel, status and download-again controls.
 
 ## Architecture
@@ -32,12 +33,13 @@ These have no DOM or Web Audio dependency and are covered by `node --test`:
 - `timeline.js` — scene duration rules and cumulative time windows.
 - `layout.js` — font stacks and measured line fitting for each ratio.
 - `music.js` — deterministic event plan (pads, bass, plucks, kick, hats, bells) for a mood, duration and seed.
+- `song.js` — song genre definitions, lyric normalization and section parsing, song composition into scenes, blend summaries and deterministic blended song/vocal event planning.
 - `mime.js` — video/audio MIME candidate probing, extension mapping and byte formatting.
 
 ### Browser modules
 
-- `render.js` — loads bundled fonts, builds per-scene layouts, draws themed backdrops, animated grain, typography, emphasis styles, entrance motion and cross-scene transitions onto a 2D canvas. Scene-level layouts are cached and invalidated on theme/ratio/size change.
-- `music.js` → `audio.js` — Web Audio graph with separate music and voice buses, compressor, master and MediaStreamDestination for export. Music events are scheduled from `planMusic`; narration buffers are decoded once and cached.
+- `render.js` — loads bundled fonts, builds per-scene layouts, draws themed backdrops, animated grain, typography, emphasis styles, entrance motion and cross-scene transitions onto a 2D canvas. In song mode it adds a beat pulse, section/BPM/title HUD and level visualizer. Scene-level layouts are cached and invalidated on theme/ratio/size change.
+- `music.js` / `song.js` → `audio.js` — Web Audio graph with separate music and voice buses, compressor, master and MediaStreamDestination for export. Film music events are scheduled from `planMusic`; song mode schedules blended drums (kick, snare, clap, hats), bass, plucks, pads, stabs and vowel-synth lead vocals from `planSong`. Narration buffers are decoded once and cached.
 - `narration.js` — file validation against 24 MB and allowed audio MIME/extension; `NarrationRecorder` handles getUserMedia, MediaRecorder start/stop, 30-second auto-stop, timer callbacks, cancellation and stream cleanup.
 - `exporter.js` — creates an offscreen full-resolution canvas per export, builds a `captureStream(30)`, attaches mixed audio tracks, records with `MediaRecorder`, draws every animation frame against the audio clock, reports progress, and cancels when hidden/left/aborted.
 - `storage.js` — localStorage project persistence and IndexedDB narration blob store with list/prune/delete helpers.
@@ -60,15 +62,17 @@ These have no DOM or Web Audio dependency and are covered by `node --test`:
       "durationMode": "auto",
       "duration": 2.6,
       "animation": "auto",
+      "section": null,
       "narration": null
     }
   ],
   "music": { "mood": "warm", "volume": 0.42 },
+  "song": { "enabled": false, "lyrics": "", "genres": ["pop"] },
   "voiceVolume": 1
 }
 ```
 
-Narration metadata in a scene is `{ "name": string, "duration": number }`; the audio blob is stored separately in IndexedDB under the scene id. Missing blobs are reconciled at startup and reported to the user.
+Narration metadata in a scene is `{ "name": string, "duration": number }`; the audio blob is stored separately in IndexedDB under the scene id. Missing blobs are reconciled at startup and reported to the user. In song mode, `section` holds the lyric section label (for example `Verse` or `Chorus`) and is used for section pills and song arrangement energy.
 
 ## Visual system
 
@@ -89,12 +93,13 @@ Narration metadata in a scene is `{ "name": string, "duration": number }`; the a
 
 ## Verification
 
-- `npm test` — 47 unit tests across script, timeline, layout, music, MIME and state.
+- `npm test` — 57 unit tests across script, timeline, layout, music, song, MIME and state.
 - `npm run check` — required files, duplicate/missing IDs, local references, CSS `[hidden]` enforcement, CSS URLs, module imports, network API ban, JS syntax, manifest/PWA icons and PNG dimensions, service-worker shell completeness, package scripts, project metadata and Pages workflow steps.
 - `npm run build` — deterministic static `_site` output.
 - Manual browser QA checklist:
   - initial sample load, theme/ratio/music switching, seed shuffle
   - script edit → build storyboard, long text splitting, scene edits/reorder/delete
+  - song lyrics + genre blend → compose, section pills/motion/theme, song playback, export, reload persistence, leave song mode, storyboard rebuild
   - preview play/pause, scrubbing, markers, loop, previous/next, canvas play overlay
   - narration upload validation, mic permission/record/stop, listen/stop, remove/replace, reload persistence
   - export success/download, cancel, tab-hidden cancellation, >2:00 block
@@ -108,3 +113,4 @@ Narration metadata in a scene is `{ "name": string, "duration": number }`; the a
 - Real-time export means a 90-second film takes about 90 seconds plus finalize time.
 - Audio decoding support depends on the browser's Web Audio codecs.
 - Narration is per scene, not a continuous voice track, and is capped at 30 seconds per clip.
+- Song mode generates a vowel-synth lead line rather than realistic sung words; lyric lines become scenes and are not phonetically transcribed. Song lyrics are capped at 4,000 characters and 40 lines, with one scene per line.

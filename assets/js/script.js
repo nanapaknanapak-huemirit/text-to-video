@@ -87,7 +87,7 @@ export function normalizeNarrationMeta(meta) {
 export function makeScene(text, overrides = {}) {
   const clean = normalizeSceneText(text);
   const auto = autoDurationForText(clean);
-  return {
+  const scene = {
     id: typeof overrides.id === "string" && overrides.id ? overrides.id : defaultIdFactory(),
     text: clean,
     durationMode: overrides.durationMode === "fixed" ? "fixed" : "auto",
@@ -95,6 +95,9 @@ export function makeScene(text, overrides = {}) {
     animation: ANIMATION_IDS.includes(overrides.animation) ? overrides.animation : "auto",
     narration: normalizeNarrationMeta(overrides.narration)
   };
+  const section = typeof overrides.section === "string" ? overrides.section.trim().slice(0, 40) : "";
+  if (section) scene.section = section;
+  return scene;
 }
 
 function splitBlocks(text) {

@@ -9,6 +9,7 @@ import {
   RATIOS
 } from "./constants.js";
 import { THEME_IDS } from "./themes.js";
+import { normalizeSong } from "./song.js";
 import { SAMPLE_SCRIPTS } from "./samples.js";
 import {
   makeScene,
@@ -34,7 +35,8 @@ function defaultRawProject() {
     seed: DEFAULT_SEED,
     scenes: parseScript(sample.text),
     music: { mood: "warm", volume: DEFAULT_MUSIC_VOLUME },
-    voiceVolume: 1
+    voiceVolume: 1,
+    song: normalizeSong(null)
   };
 }
 
@@ -63,7 +65,8 @@ export function normalizeProject(raw) {
         durationMode: source.durationMode,
         duration: source.duration,
         animation: source.animation,
-        narration: source.narration
+        narration: source.narration,
+        section: source.section
       });
       while (seen.has(scene.id)) scene.id = `${scene.id}-${seen.size + 1}`;
       seen.add(scene.id);
@@ -82,7 +85,8 @@ export function normalizeProject(raw) {
     seed,
     scenes,
     music: { mood, volume: roundTo(musicVolume, 3) },
-    voiceVolume: roundTo(voiceVolume, 3)
+    voiceVolume: roundTo(voiceVolume, 3),
+    song: normalizeSong(raw.song)
   };
 }
 

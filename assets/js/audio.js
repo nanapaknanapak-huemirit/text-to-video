@@ -1,4 +1,5 @@
 import { planMusic, midiToFreq } from "./music.js";
+import { planSong, VOWEL_FREQUENCIES } from "./song.js";
 import { clamp } from "./rng.js";
 
 const LEAD_IN = 0.08;
@@ -157,7 +158,7 @@ function scheduleBass(ctx, output, event, when, length, run, offset) {
 
 function schedulePluck(ctx, output, event, when, length, run) {
   const tone = ctx.createOscillator();
-  tone.type = "triangle";
+  tone.type = event.tone === "sawtooth" ? "sawtooth" : "triangle";
   tone.frequency.value = midiToFreq(event.midi);
   const shimmer = ctx.createOscillator();
   shimmer.type = "sine";
@@ -175,7 +176,7 @@ function schedulePluck(ctx, output, event, when, length, run) {
   const duration = Math.max(0.08, Math.min(length, 1.4));
   const end = when + duration;
   gain.gain.setValueAtTime(0.0001, when);
-  gain.gain.linearRampToValueAtTime(0.085 * (event.gain ?? 1), when + 0.008);
+  gain.gain.linearRampToValueAtTime((event.tone === "sawtooth" ? 0.055 : 0.085) * (event.gain ?? 1), when + 0.008);
   gain.gain.exponentialRampToValueAtTime(0.0001, end);
 
   tone.connect(filter);
@@ -228,6 +229,157 @@ function scheduleHat(ctx, output, event, when, length, run, noise) {
   trackSources(run, [hiss], [hiss, filter, gain]);
 }
 
+function scheduleSnare(ctx, output, event, when, length, run, noise) {
+  const duration = Math.max(0.08, Math.min(length, 0.22));
+  const level = event.gain ?? 1;
+  const body = ctx.createOscillator();
+  body.type = "triangle";
+  body.frequency.setValueAtTime(190, when);
+  body.frequency.exponentialRampToValueAtTime(118, when + duration);
+  const bodyGain = ctx.createGain();
+  bodyGain.gain.setValueAtTime(0.0001, when);
+  bodyGain.gain.linearRampToValueAtTime(0.055 * level, when + 0.003);
+  bodyGain.gain.exponentialRampToValueAtTime(0.0001, when + duration * 0.72);
+  body.connect(bodyGain);
+  bodyGain.connect(output);
+  const nodes = [body, bodyGain];
+  const sources = [body];
+  if (noise) {
+    const hiss = ctx.createBufferSource();
+    hiss.buffer = noise;
+    const filter = ctx.createBiquadFilter();
+    filter.type = "bandpass";
+    filter.frequency.value = 1850;
+    filter.Q.value = 0.85;
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, when);
+    gain.gain.linearRampToValueAtTime(0.095 * level, when + 0.003);
+    gain.gain.exponentialRampToValueAtTime(0.0001, when + duration);
+    hiss.connect(filter);
+    filter.connect(gain);
+    gain.connect(output);
+    hiss.start(when);
+    hiss.stop(when + duration + 0.02);
+    sources.push(hiss);
+    nodes.push(hiss, filter, gain);
+  }
+  body.start(when);
+  body.stop(when + duration + 0.03);
+  trackSources(run, sources, nodes);
+}
+
+function scheduleClap(ctx, output, event, when, length, run, noise) {
+  if (!noise) return;
+  const duration = Math.max(0.09, Math.min(length, 0.18));
+  const peak = 0.07 * (event.gain ?? 1);
+  const source = ctx.createBufferSource();
+  source.buffer = noise;
+  const filter = ctx.createBiquadFilter();
+  filter.type = "bandpass";
+  filter.frequency.value = 1350;
+  filter.Q.value = 0.9;
+  const gain = ctx.createGain();
+  gain.gain.setValueAtTime(0.0001, when);
+  for (let burst = 0; burst < 3; burst += 1) {
+    const at = when + burst * 0.018;
+    gain.gain.setValueAtTime(peak * (0.55 + burst * 0.2), at);
+    gain.gain.exponentialRampToValueAtTime(0.0001, at + 0.026);
+  }
+  gain.gain.setValueAtTime(peak, when + 0.058);
+  gain.gain.exponentialRampToValueAtTime(0.0001, when + duration);
+  source.connect(filter);
+  filter.connect(gain);
+  gain.connect(output);
+  source.start(when);
+  source.stop(when + duration + 0.02);
+  trackSources(run, [source], [source, filter, gain]);
+}
+
+function scheduleStab(ctx, output, event, when, length, run) {
+  const duration = Math.max(0.08, Math.min(length, 1.6));
+  const filter = ctx.createBiquadFilter();
+  filter.type = "lowpass";
+  const opening = (event.notes?.length || 0) > 3 ? 3300 : 2500;
+  filter.frequency.setValueAtTime(opening, when);
+  filter.frequency.exponentialRampToValueAtTime(820, when + duration);
+  filter.Q.value = 0.8;
+  const gain = ctx.createGain();
+  const end = applyEnvelope(gain.gain, when, event.gain ?? 1, 0.012, duration, 0.12);
+  filter.connect(gain);
+  gain.connect(output);
+  const sources = [];
+  const nodes = [filter, gain];
+  let index = 0;
+  for (const midi of event.notes || []) {
+    const tone = ctx.createOscillator();
+    tone.type = "sawtooth";
+    tone.frequency.value = midiToFreq(midi);
+    tone.detune.value = index % 2 === 0 ? -4 : 4;
+    const toneGain = ctx.createGain();
+    toneGain.gain.value = 0.012;
+    tone.connect(toneGain);
+    toneGain.connect(filter);
+    tone.start(when);
+    tone.stop(end + 0.04);
+    sources.push(tone);
+    nodes.push(tone, toneGain);
+    index += 1;
+  }
+  trackSources(run, sources, nodes);
+}
+
+function scheduleVocal(ctx, output, event, when, length, run) {
+  const duration = Math.max(0.1, Math.min(length, 3.2));
+  const frequency = midiToFreq(event.midi);
+  const tone = ctx.createOscillator();
+  tone.type = event.tone === "sine" ? "sine" : event.tone === "triangle" ? "triangle" : "sawtooth";
+  tone.frequency.setValueAtTime(frequency * 0.985, when);
+  tone.frequency.linearRampToValueAtTime(frequency, when + Math.min(0.16, duration * 0.45));
+
+  const formants = VOWEL_FREQUENCIES[event.vowel] || VOWEL_FREQUENCIES.a;
+  const bright = 0.84 + 0.32 * clamp(Number(event.brightness) || 0.5, 0, 1);
+  const first = ctx.createBiquadFilter();
+  first.type = "bandpass";
+  first.frequency.value = formants[0] * bright;
+  first.Q.value = 4.5;
+  const second = ctx.createBiquadFilter();
+  second.type = "bandpass";
+  second.frequency.value = formants[1] * bright;
+  second.Q.value = 6.5;
+  const firstGain = ctx.createGain();
+  firstGain.gain.value = 0.07;
+  const secondGain = ctx.createGain();
+  secondGain.gain.value = 0.045;
+  const gain = ctx.createGain();
+  const end = applyEnvelope(gain.gain, when, 0.92 * (event.gain ?? 1), 0.03, duration, 0.095);
+
+  tone.connect(first);
+  tone.connect(second);
+  first.connect(firstGain);
+  second.connect(secondGain);
+  firstGain.connect(gain);
+  secondGain.connect(gain);
+  gain.connect(output);
+
+  const lfo = ctx.createOscillator();
+  lfo.type = "sine";
+  lfo.frequency.value = 5.15;
+  const vibrato = ctx.createGain();
+  vibrato.gain.value = frequency * clamp(Number(event.vibrato) || 0, 0, 1) * 0.035;
+  lfo.connect(vibrato);
+  vibrato.connect(tone.frequency);
+
+  tone.start(when);
+  lfo.start(when);
+  tone.stop(end + 0.04);
+  lfo.stop(end + 0.04);
+  trackSources(
+    run,
+    [tone, lfo],
+    [tone, lfo, first, second, firstGain, secondGain, vibrato, gain]
+  );
+}
+
 function scheduleEvent(ctx, output, event, when, length, run, offset, noise) {
   switch (event.type) {
     case "kick":
@@ -244,6 +396,18 @@ function scheduleEvent(ctx, output, event, when, length, run, offset, noise) {
       return;
     case "pad":
       if (length >= 0.12) schedulePad(ctx, output, event, when, length, run, offset);
+      return;
+    case "snare":
+      if (offset <= 0.04) scheduleSnare(ctx, output, event, when, length, run, noise);
+      return;
+    case "clap":
+      if (offset <= 0.04) scheduleClap(ctx, output, event, when, length, run, noise);
+      return;
+    case "stab":
+      if (offset <= 0.06 && length >= 0.08) scheduleStab(ctx, output, event, when, length, run);
+      return;
+    case "vocal":
+      if (offset <= 0.08 && length >= 0.1) scheduleVocal(ctx, output, event, when, length, run);
       return;
     default:
       return;
@@ -396,7 +560,9 @@ export class AudioEngine {
     this.run = run;
     if (total <= 0) return run;
 
-    const music = planMusic(project.music?.mood, total, project.seed);
+    const music = project.song?.enabled
+      ? planSong(project, timeline)
+      : planMusic(project.music?.mood, total, project.seed);
     for (const event of music.events) {
       const eventEnd = event.time + event.dur;
       if (eventEnd <= startAt + 0.001) continue;
@@ -405,7 +571,8 @@ export class AudioEngine {
       const length = playUntil - playFrom;
       if (length <= 0.02) continue;
       const when = origin + (playFrom - startAt);
-      scheduleEvent(ctx, this.musicBus, event, when, length, run, Math.max(0, startAt - event.time), this.noiseBuffer);
+      const bus = event.type === "vocal" ? this.voiceBus : this.musicBus;
+      scheduleEvent(ctx, bus, event, when, length, run, Math.max(0, startAt - event.time), this.noiseBuffer);
     }
 
     for (const entry of timeline.scenes || []) {

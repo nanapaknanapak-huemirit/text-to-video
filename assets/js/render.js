@@ -1,6 +1,7 @@
 import { getTheme } from "./themes.js";
 import { layoutScene } from "./layout.js";
 import { findSceneAt } from "./timeline.js";
+import { songBpm } from "./song.js";
 import { clamp, createRng, hashString } from "./rng.js";
 
 const TAU = Math.PI * 2;
@@ -684,12 +685,59 @@ function drawSceneText(ctx, options) {
   }
 }
 
+function drawSongPulse(ctx, options) {
+  const { W, H, theme, time, bpm } = options;
+  if (!bpm) return;
+  const minDim = Math.min(W, H);
+  const beat = 60 / bpm;
+  const phase = ((time % beat) + beat) % beat / beat;
+  const pulse = (1 - phase) ** 2;
+  const inset = minDim * 0.032;
+  ctx.save();
+  ctx.strokeStyle = colorWithAlpha(theme.colors.accent, 0.1 + 0.24 * pulse);
+  ctx.lineWidth = Math.max(2, minDim * 0.0035);
+  roundedRectPath(ctx, inset, inset, W - inset * 2, H - inset * 2, minDim * 0.04);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawSongVisualizer(ctx, options) {
+  const { W, H, theme, time, bpm, seed, pad, scale, barHeight } = options;
+  const minDim = Math.min(W, H);
+  const bars = W > H ? 30 : 20;
+  const visualWidth = Math.min(W - pad * 2, minDim * (W > H ? 0.5 : 0.6));
+  const maxHeight = Math.max(8, minDim * 0.038);
+  const baseY = H - pad - barHeight - Math.max(8, 15 * scale);
+  const gap = visualWidth / (bars * 3.4);
+  const barWidth = Math.max(1.4, visualWidth / bars - gap);
+  const step = barWidth + gap;
+  const startX = W * 0.5 - (bars * step - gap) / 2;
+  const beat = 60 / bpm;
+  const phase = ((time % beat) + beat) % beat / beat;
+  const pulse = (1 - phase) ** 2;
+  const frame = Math.floor(time * 6);
+  ctx.save();
+  for (let index = 0; index < bars; index += 1) {
+    const envelope = 0.5 + 0.5 * Math.sin((index / (bars - 1)) * Math.PI);
+    const wobble = 0.5 + 0.5 * Math.sin(time * (1.6 + (index % 5) * 0.18) + index * 1.93 + pseudo(seed + index) * 6.28);
+    const flicker = pseudo(seed * 0.37 + index * 3.1 + frame * 0.71);
+    const energy = (0.68 + 0.32 * pulse) * (0.42 + 0.58 * (wobble * 0.62 + flicker * 0.38)) * envelope;
+    const height = Math.max(2, maxHeight * energy);
+    const x = startX + index * step;
+    ctx.fillStyle = colorWithAlpha(theme.colors.accent, 0.28 + 0.5 * energy);
+    roundedRectPath(ctx, x, baseY - height, barWidth, height, barWidth / 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
 function drawHud(ctx, options) {
-  const { W, H, theme, timeline, time, activeIndex } = options;
+  const { W, H, theme, timeline, time, activeIndex, song, section, title, seed } = options;
   const minDim = Math.min(W, H);
   const scale = minDim / 1080;
   const pad = minDim * 0.09;
   const labelSize = Math.max(10, Math.round(19 * scale));
+  const songMode = Boolean(song?.enabled);
   ctx.save();
   ctx.textBaseline = "middle";
   ctx.direction = "ltr";
@@ -701,17 +749,31 @@ function drawHud(ctx, options) {
   if ("letterSpacing" in ctx) ctx.letterSpacing = `${(2.2 * scale).toFixed(2)}px`;
   ctx.font = `600 ${labelSize}px "Space Grotesk", "Segoe UI", sans-serif`;
   const labelY = pad + labelSize * 0.2;
-  ctx.textAlign = "left";
-  ctx.fillStyle = theme.colors.muted;
-  ctx.fillText(
-    `SCENE ${String(activeIndex + 1).padStart(2, "0")} / ${String(timeline.scenes.length).padStart(2, "0")}`,
-    pad,
-    labelY
-  );
-  ctx.textAlign = "right";
-  ctx.fillStyle = theme.colors.ink;
-  ctx.globalAlpha = 0.9;
-  ctx.fillText("KINETEXT", W - pad, labelY);
+
+  if (songMode) {
+    const bpm = songBpm(song.genres);
+    const sectionLabel = String(section || "").trim().toUpperCase() || "SONG";
+    ctx.textAlign = "left";
+    ctx.fillStyle = theme.colors.muted;
+    ctx.fillText(`${sectionLabel}  ·  ${bpm} BPM`, pad, labelY);
+    ctx.textAlign = "right";
+    ctx.fillStyle = theme.colors.ink;
+    ctx.globalAlpha = 0.9;
+    const titleText = String(title || "").trim().toUpperCase() || "KINETEXT";
+    ctx.fillText(titleText, W - pad, labelY, Math.max(labelSize * 6, W - pad * 2 - labelSize * 9));
+  } else {
+    ctx.textAlign = "left";
+    ctx.fillStyle = theme.colors.muted;
+    ctx.fillText(
+      `SCENE ${String(activeIndex + 1).padStart(2, "0")} / ${String(timeline.scenes.length).padStart(2, "0")}`,
+      pad,
+      labelY
+    );
+    ctx.textAlign = "right";
+    ctx.fillStyle = theme.colors.ink;
+    ctx.globalAlpha = 0.9;
+    ctx.fillText("KINETEXT", W - pad, labelY);
+  }
   if ("letterSpacing" in ctx) ctx.letterSpacing = "0px";
   ctx.globalAlpha = 1;
 
@@ -720,6 +782,19 @@ function drawHud(ctx, options) {
   const usable = W - pad * 2 - gap * (count - 1);
   const barHeight = Math.max(2, Math.round(4 * scale));
   const y = H - pad - barHeight;
+  if (songMode) {
+    drawSongVisualizer(ctx, {
+      W,
+      H,
+      theme,
+      time,
+      bpm: songBpm(song.genres),
+      seed: Math.max(1, Math.round(Number(seed) || 1)),
+      pad,
+      scale,
+      barHeight
+    });
+  }
   const total = Math.max(timeline.total, 0.001);
   let x = pad;
   for (const entry of timeline.scenes) {
@@ -820,6 +895,17 @@ export function createFilmRenderer(canvas) {
       grain: ensureGrain()
     });
 
+    const songMode = Boolean(project.song?.enabled);
+    if (songMode) {
+      drawSongPulse(ctx, {
+        W,
+        H,
+        theme,
+        time: t,
+        bpm: songBpm(project.song.genres)
+      });
+    }
+
     const layout = getLayout(entry.scene, theme, W, H);
     if (layout && !layout.empty) {
       const style = !entry.scene.animation || entry.scene.animation === "auto" ? theme.animation : entry.scene.animation;
@@ -844,7 +930,18 @@ export function createFilmRenderer(canvas) {
       ctx.restore();
     }
 
-    drawHud(ctx, { W, H, theme, timeline, time: t, activeIndex: entry.index });
+    drawHud(ctx, {
+      W,
+      H,
+      theme,
+      timeline,
+      time: t,
+      activeIndex: entry.index,
+      song: project.song,
+      section: entry.scene.section,
+      title: project.title,
+      seed: project.seed
+    });
   }
 
   return {
